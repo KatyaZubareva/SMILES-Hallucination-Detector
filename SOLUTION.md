@@ -35,7 +35,7 @@ Replaced the single stratified split with **5-fold stratified cross-validation**
 
 ### Summary of improvements
 
-The biggest single gain came from switching the classifier — replacing the MLP with logistic regression brought test AUROC from 62.84% to around 71%. Switching to response-only pooling (last 100 tokens instead of the full sequence) added roughly 6 more percentage points. Using both mean and max pooling instead of mean alone gave another 3 points. Expanding from 6 layers to the full transformer stack had a smaller, but consistent effect of about 1 point.
+The biggest single gain came from switching the classifier: replacing the MLP with logistic regression brought test AUROC from 62.84% to around 71%. Switching to response-only pooling (last 100 tokens instead of the full sequence) added roughly 6 more percentage points. Using both mean and max pooling instead of mean alone gave another 3 points. Expanding from 6 layers to the full transformer stack had a smaller, but consistent effect of about 1 point.
 
 **Final test AUROC: 71.90%**, test accuracy 70.83%, val AUROC 70.95% (averaged over 5 folds). Feature dim: 43 008 (`2 poolings × n_transformer_layers × 896`).
 
