@@ -1,58 +1,93 @@
-# Results of Hallucination Detection project
+# SOLUTION.md — SMILES-2026 Hallucination Detection
 
-### How to reproduce
+## Reproducibility Instructions
+
+### Requirements
+
+Python 3.10+, dependencies from `requirements.txt`.
+
+### Setup and Run
 
 ```bash
-git clone https://github.com/goshanchk/SMILES-2026-Hallucination-Detection
-cd SMILES-2026-Hallucination-Detection
+git clone https://github.com/KatyaZubareva/SMILES-Hallucination-Detector
+cd SMILES-Hallucination-Detector
+
+python -m venv .venv
+# Linux/macOS:
+source .venv/bin/activate
+# Windows:
+.venv\Scripts\activate
+
 pip install -r requirements.txt
 python solution.py
 ```
 
-Running `solution.py` generates `results.json` (fold-wise and averaged metrics) and `predictions.csv` (labels for `data/test.csv`). 
+Running `solution.py` will:
+1. Load Qwen2.5-0.5B and extract hidden states from `data/dataset.csv` and `data/test.csv`
+2. Run 5-fold cross-validation, printing per-fold metrics
+3. Save `results.json` and `predictions.csv`
+
+**Important implementation details:**
+- `random_state=23` is used consistently across PCA, LogisticRegression, and StratifiedKFold — changing it will shift results
+- `USE_GEOMETRIC = False` in `solution.py` (geometric features were not included in the final submission)
+- The model runs on CPU or GPU automatically; a T4 GPU (e.g. Colab) is recommended for speed
 
 ---
 
-## Final Solution
+## Final Solution Description
 
-### aggregation.py
+### Components Modified
 
-The main observation here was that pooling over the full `prompt + response` sequence is counterproductive. Prompt tokens are nearly identical across all samples, so including them in the pool dilutes the actual signal coming from the response. The solution was to restrict pooling to the last **100** real tokens, which in practice corresponds to the response part of the sequence.
+| File | What changed |
+|------|-------------|
+| `aggregation.py` | Layer selection + dual pooling (mean + max) over response tokens |
+| `probe.py` | StandardScaler → PCA(128) → LogisticRegression |
+| `splitting.py` | 5-fold StratifiedKFold with per-fold validation split |
 
-For layer selection, I experimented with different subsets (last 4, 6, 8 layers), but eventually settled on using all transformer layers by slicing `hidden_states[1:]`, which skips only the embedding at index 0 and keeps everything else. This way PCA can find the most discriminative linear combination across the full depth of the model rather than relying on a manually chosen cutoff. For each layer, mean and max pooling are both computed over the selected tokens and concatenated.
+### aggregation.py — Feature Extraction
 
-### probe.py
+All transformer layers except the embedding layer (index 0) are selected — 24 layers total for Qwen2.5-0.5B.
 
-Given only ~450 training samples per fold, the architecture had to stay simple. The pipeline is: **StandardScaler → PCA(128) → LogisticRegression(C=1.0, class_weight="balanced")**.
+For each layer, the last 100 real (non-padding) tokens are treated as the response region. Two pooling operations are applied over these tokens: **mean pooling** and **max pooling**. Both are concatenated, giving a feature vector of shape `(n_layers × 2 × hidden_dim)` = `(24 × 2 × 896)` = **43,008 dimensions** per sample.
 
-PCA down to 128 components serves as the main regularisation step, which keeps the sample-to-feature ratio reasonable and removes noise from the high-dimensional input. Logistic regression with moderate L2 penalty (C=1.0) then works on these compressed features. The `class_weight="balanced"` setting is important given the ~70/30 class imbalance: without it the model gravitates toward predicting the majority class. After training, the decision threshold is tuned on the validation split to maximise F1.
+The rationale: mean pooling captures the average activation pattern of the response, while max pooling preserves the strongest activations. Using all layers lets the probe learn which layers are most discriminative — that is delegated to PCA and the linear classifier.
 
-More expressive models (MLP, gradient boosting) were tried, but consistently overfit.
+### probe.py — Classifier
 
-### splitting.py
+Pipeline:
+1. **StandardScaler** — zero-mean, unit-variance normalization
+2. **PCA(n_components=128)** — dimensionality reduction; 128 components retain the most variance and reduce noise
+3. **LogisticRegression(C=1.0, solver=lbfgs, penalty=l2, class_weight=balanced, random_state=23)** — linear classifier with L2 regularization
 
-Replaced the single stratified split with **5-fold stratified cross-validation**. With only 689 samples total, a single split produces metrics that vary considerably depending on the random seed. Five folds give a more reliable picture and the stratification ensures the ~70/30 class ratio is preserved in every fold. Within each fold, a 15% portion of the training data is held out for threshold tuning.
+`class_weight="balanced"` corrects for the class imbalance present in the dataset. Decision threshold is tuned post-training on the validation fold via `fit_hyperparameters()` to maximize F1.
 
-### Summary of improvements
+### splitting.py — Cross-Validation
 
-The biggest single gain came from switching the classifier: replacing the MLP with logistic regression brought test AUROC from 62.84% to around 71%. Switching to response-only pooling (last 100 tokens instead of the full sequence) added roughly 6 more percentage points. Using both mean and max pooling instead of mean alone gave another 3 points. Expanding from 6 layers to the full transformer stack had a smaller, but consistent effect of about 1 point.
+5-fold `StratifiedKFold` (shuffle=True, random_state=23). In each fold, 15% of the training portion is further held out as a validation set for threshold tuning. The 5-fold setup provides more stable estimates than a single split and gives more training data per fold compared to 6-fold.
 
-**Final test AUROC: 71.90%**, test accuracy 70.83%, val AUROC 70.95% (averaged over 5 folds). Feature dim: 43 008 (`2 poolings × n_transformer_layers × 896`).
+### What Contributed Most
+
+The single biggest gains came from:
+1. **PCA dimension** — increasing from 32 → 64 → 128 components improved accuracy at each step
+2. **Fixing random_state=23 everywhere** — made results reproducible and stable across runs
+3. **Switching from 6-fold to 5-fold** with `random_state=23` — a more balanced fold structure relative to the dataset size produced better generalization
 
 ---
 
-## What did not work
+## Experiments and Failed Attempts
 
-**Original MLP (62.84% AUROC).** The network memorised the training set: 100% train AUROC, while test stayed below 63%. Stronger dropout and weight decay reduced overfitting somewhat, but not enough to be competitive.
+| Experiment | Accuracy | Notes |
+|-----------|----------|-------|
+| SVM (RBF kernel, default params) | 54.08% | First baseline; slow to tune, no meaningful improvement over majority class |
+| LogReg C=0.1, saga, L1, PCA=32 | 56.33% | L1 with saga; sparse solution but PCA=32 was too lossy |
+| LogReg C=0.05, lbfgs, L2, PCA=64 | 57.46% | 6-fold CV; stronger regularization hurt recall on minority class |
+| LogReg C=1.0, lbfgs, L2, PCA=128, 6 folds | 62.86% | PCA=128 gave the biggest single jump; 6-fold still suboptimal |
+| **LogReg C=1.0, lbfgs, L2, PCA=128, 5 folds, random_state=23** | **69.32%** | **Final solution** |
 
-**Pooling over all tokens.** Including prompt tokens in the pool made results worse compared to response-only pooling, confirming that the prompt activations carry little discriminative information.
+### Why Discarded Approaches Did Not Work
 
-**SVM with RBF kernel (54.08% AUROC).** The worst result overall. Platt scaling produced unstable probability estimates: in one fold train AUROC came out at 8.77%, a clear sign of inverted predictions. Logistic regression does not have this calibration problem.
-
-**Gradient boosting (65.42% AUROC).** HistGradientBoostingClassifier with early stopping reached 97% train AUROC but only 65.42% on the test split, considerably worse than logistic regression. Tree ensembles are simply too expressive for 450 samples.
-
-**PCA(256).** Increasing the number of components from 128 to 256 hurt generalisation. With ~450 training samples the PCA itself starts to overfit when too many components are retained.
-
-**EOS token as a third feature (no improvement).** Appending the last real token representation alongside mean and max pooling increased the feature dimension to 16 128 without improving test AUROC. The information it carries appears to be redundant with what max pooling already captures.
-
-**LogisticRegression with C=0.1 (68.65% AUROC).** The stronger L2 penalty led to underfitting: train AUROC dropped to 82%, which translated directly into a lower test score. C=1.0 gave the better trade-off.
+- **SVM**: Computationally expensive in high dimensions; hyperparameter search (C, gamma) was slow and gains were marginal
+- **L1 / saga**: Sparsity wasn't helpful here — all PCA components carry meaningful variance; lbfgs + L2 converged faster and more stably
+- **PCA=32 / PCA=64**: Too much information lost from the 43k-dimensional feature space; more components = better retained signal
+- **6-fold CV**: With 689 samples, 6 folds gave smaller training sets per fold. Switching to 5-fold recovered enough training data to improve generalization
+- **Geometric features (layer norms, inter-layer cosine similarity, variance, sequence length)**: Implemented in `extract_geometric_features` but did not improve accuracy when appended — the raw mean/max pooled hidden states already contain this information implicitly

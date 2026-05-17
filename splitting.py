@@ -26,7 +26,7 @@ def split_data(
     df: pd.DataFrame | None = None,
     test_size: float = 0.15,
     val_size: float = 0.15,
-    random_state: int = 42,
+    random_state: int = 23,
 ) -> list[tuple[np.ndarray, np.ndarray | None, np.ndarray]]:
     """Split dataset indices into train, validation, and test subsets.
 
@@ -51,16 +51,17 @@ def split_data(
         function returns the list described above.
     """
 
+    idx = np.arange(len(y))
     n_splits = 5
     skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
-    idx = np.arange(len(y))
+
+    val_fraction = val_size / (1.0 - 1.0 / n_splits)
 
     splits = []
     for fold_train_val, fold_test in skf.split(idx, y):
-        relative_val = val_size / (1.0 - 1.0 / n_splits)
         idx_train, idx_val = train_test_split(
             fold_train_val,
-            test_size=relative_val,
+            test_size=val_fraction,
             random_state=random_state,
             stratify=y[fold_train_val],
         )

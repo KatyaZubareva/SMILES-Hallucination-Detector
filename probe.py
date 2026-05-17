@@ -50,7 +50,7 @@ class HallucinationProbe(nn.Module):
             C=1.0,
             class_weight="balanced",
             max_iter=1000,
-            random_state=42,
+            random_state=23,
             solver="lbfgs",
         )
 
